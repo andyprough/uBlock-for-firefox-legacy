@@ -68,7 +68,7 @@ for (const [name, rule] of cases) {
     );
 
     if (unsupported) {
-        console.log('FAIL (expected before implementation): ' + name);
+        console.log('FAIL: ' + name);
         failed++;
     } else {
         console.log('PASS: ' + name);
@@ -97,6 +97,16 @@ console.log('=== REMOVE PARAMETER COMPILER TESTS ===');
 vm.runInContext(
     'sandbox.µBlock.logger = sandbox.µBlock.logger || ' +
     '{ writeOne: function() {} };',
+    context
+);
+
+
+// Supply string-value semantics for the production utility
+// used when loading badfilter rules.
+vm.runInContext(
+    'sandbox.µBlock.orphanizeString = ' +
+    'sandbox.µBlock.orphanizeString || ' +
+    'function(s) { return String(s); };',
     context
 );
 
@@ -144,7 +154,7 @@ for (const [name, rule] of cases) {
         compilerPassed++;
     } else {
         console.log(
-            'FAIL (expected before implementation):',
+            'FAIL:',
             name
         );
         compilerFailed++;
@@ -257,15 +267,218 @@ const runtimeCases = [
     }
 ];
 
+
+// Additional runtime safety tests.
+const base = 'https://example.com/';
+const removeA = '*$removeparam=a';
+const removeB = '*$removeparam=b';
+const exceptA = '@@*$removeparam=a';
+
+runtimeCases.push(
+    ...[
+        [
+            'Multiple removal rules',
+            [removeA, removeB],
+            base + '?a=1&keep=2&b=3',
+            base + '?keep=2'
+        ],
+        [
+            'Exact parameter name matching',
+            [removeA],
+            base + '?ab=1&a=2&keep=a',
+            base + '?ab=1&keep=a'
+        ],
+        [
+            'Case-sensitive parameter names',
+            [removeA],
+            base + '?A=1&a=2',
+            base + '?A=1'
+        ],
+        [
+            'Uppercase literal rule',
+            ['*$removeparam=A'],
+            base + '?A=1&a=2',
+            base + '?a=2'
+        ],
+        [
+            'Percent-encoded parameter name',
+            [removeA],
+            base + '?%61=1&keep=2',
+            base + '?keep=2'
+        ],
+        [
+            'Preserve unrelated parameter encoding and order',
+            [removeA],
+            base + '?x=%20&a=1&x=+&y=%2f&z=%2F',
+            base + '?x=%20&x=+&y=%2f&z=%2F'
+        ],
+        [
+            'Remove entire query but keep fragment',
+            [removeA],
+            base + '?a=1#section',
+            base + '#section'
+        ],
+        [
+            'Remove empty and valueless parameters',
+            [removeA],
+            base + '?a&a=&keep=1',
+            base + '?keep=1'
+        ],
+        [
+            'Ignore question mark inside fragment',
+            [removeA],
+            base + '#section?a=1',
+            undefined
+        ],
+        [
+            'Malformed unrelated parameter survives',
+            [removeA],
+            base + '?%zz=1&a=2',
+            base + '?%zz=1'
+        ],
+        [
+            'Third-party restriction matches',
+            [removeA + ',third-party'],
+            base + '?a=1',
+            base,
+            'sitealpha.test', 'script'
+        ],
+        [
+            'Third-party restriction excludes first party',
+            [removeA + ',third-party'],
+            base + '?a=1',
+            undefined,
+            'example.com', 'script'
+        ],
+        [
+            'First-party restriction matches subdomain',
+            [removeA + ',~third-party'],
+            'https://cdn.example.com/?a=1',
+            'https://cdn.example.com/',
+            'example.com', 'script'
+        ],
+        [
+            'First-party restriction excludes third party',
+            [removeA + ',~third-party'],
+            base + '?a=1',
+            undefined,
+            'sitealpha.test', 'script'
+        ],
+        [
+            'Script restriction matches script',
+            [removeA + ',script'],
+            base + '?a=1',
+            base,
+            'sitealpha.test', 'script'
+        ],
+        [
+            'Script restriction excludes image',
+            [removeA + ',script'],
+            base + '?a=1',
+            undefined,
+            'sitealpha.test', 'image'
+        ],
+        [
+            'Document restriction matches navigation',
+            [removeA + ',document'],
+            base + '?a=1',
+            base
+        ],
+        [
+            'Document restriction excludes script',
+            [removeA + ',document'],
+            base + '?a=1',
+            undefined,
+            'sitealpha.test', 'script'
+        ],
+        [
+            'Exception protects only its named parameter',
+            [removeA, removeB, exceptA],
+            base + '?a=1&b=2',
+            base + '?a=1'
+        ],
+        [
+            'Important removal overrides exception',
+            [removeA + ',important', exceptA],
+            base + '?a=1',
+            base
+        ],
+        [
+            'Badfilter disables removal rule',
+            [removeA, removeA + ',badfilter'],
+            base + '?a=1',
+            undefined
+        ],
+        [
+            'Cache restoration preserves rules and exceptions',
+            [removeA, removeB, exceptA],
+            base + '?a=1&b=2',
+            base + '?a=1',
+            'example.com', 'main_frame', true
+        ],
+        [
+            'Removal rule does not block a script',
+            [removeA],
+            base + '?a=1',
+            base,
+            'sitealpha.test', 'script', false, 0
+        ],
+        [
+            'Independent script blocking remains effective',
+            [removeA, '||example.com^$script'],
+            base + '?a=1',
+            base,
+            'sitealpha.test', 'script', false, 1
+        ],
+        [
+            'Ignore behavioral popup checks',
+            [removeA],
+            base + '?a=1',
+            undefined,
+            'example.com', 'popup'
+        ],
+        [
+            'Ignore non-HTTP URLs',
+            [removeA],
+            'ftp://example.com/?a=1',
+            undefined
+        ]
+    ].map(
+        ([name, rules, url, expected, page, type,
+          restored, expectedBlocking]) => ({
+            name,
+            rules,
+            url,
+            expected,
+            page: page || 'example.com',
+            type: type || 'main_frame',
+            restored,
+            expectedBlocking
+        })
+    )
+);
+
 let runtimePassed = 0;
 let runtimeFailed = 0;
 
 for (const test of runtimeCases) {
     try {
+        for (const rule of test.rules) {
+            if (!canCompile(rule)) {
+                throw new Error('Rule failed to compile: ' + rule);
+            }
+        }
+
         vm.runInContext(
             'loadRules(' + JSON.stringify(test.rules) + ')',
             context
         );
+
+        if (test.restored) {
+            const selfie = JSON.parse(JSON.stringify(engine.toSelfie()));
+            engine.reset();
+            engine.fromSelfie(selfie);
+        }
 
         if (typeof engine.removeParameters !== 'function') {
             throw new Error(
@@ -293,12 +506,23 @@ for (const test of runtimeCases) {
             );
         }
 
+        if (test.expectedBlocking !== undefined) {
+            const actualBlocking = engine.matchString(requestContext);
+
+            if (actualBlocking !== test.expectedBlocking) {
+                throw new Error(
+                    'Unexpected blocking result: ' +
+                    String(actualBlocking)
+                );
+            }
+        }
+
         console.log('PASS:', test.name);
         runtimePassed++;
 
     } catch (error) {
         console.log(
-            'FAIL (expected before implementation):',
+            'FAIL:',
             test.name
         );
         console.log('  Reason:', error.message);

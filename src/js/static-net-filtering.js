@@ -2596,6 +2596,172 @@ FilterContainer.prototype.fromCompiledContent = function(reader) {
 
 /******************************************************************************/
 
+
+// Collect matching URL parameter removal rules independently
+// of ordinary blocking and other data filters.
+
+FilterContainer.prototype.removeParameters = function(context) {
+    if ( this.removeparamFilters.size === 0 ) { return; }
+
+    const requestURL = context.requestURL;
+
+    if (
+        typeof requestURL !== 'string' ||
+        /^https?:\/\//i.test(requestURL) === false
+    ) {
+        return;
+    }
+
+    // Work with the original URL to preserve unrelated parameters,
+    // their encoding, their order, and the fragment.
+    const queryBeg = requestURL.indexOf('?');
+    const fragmentBeg = requestURL.indexOf('#');
+    const queryEnd = fragmentBeg === -1
+        ? requestURL.length
+        : fragmentBeg;
+
+    if ( queryBeg === -1 || queryBeg >= queryEnd ) {
+        return;
+    }
+
+    const parts = requestURL.slice(queryBeg + 1, queryEnd).split('&');
+    const names = [];
+    const present = new Set();
+
+    for ( const part of parts ) {
+        const equals = part.indexOf('=');
+        let name = equals === -1
+            ? part
+            : part.slice(0, equals);
+
+        // Decode parameter names for comparison only.
+        // Never modify the original parameter text.
+        try {
+            name = decodeURIComponent(name.replace(/\+/g, ' '));
+        } catch (ex) {
+            // Preserve malformed names without throwing.
+        }
+
+        names.push(name);
+        present.add(name);
+    }
+
+    // Only evaluate actual network requests, including documents.
+    let type = typeNameToTypeValue[context.requestType];
+
+    if ( type === undefined ) {
+        type = otherTypeBitValue;
+    }
+
+    if (
+        type === AnyType ||
+        (
+            type > otherTypeBitValue &&
+            type !== typeNameToTypeValue.main_frame
+        )
+    ) {
+        return;
+    }
+
+    // Prime the same registers used by ordinary network filters.
+    const url = this.urlTokenizer.setURL(requestURL);
+
+    pageHostnameRegister = context.pageHostname || '';
+    requestHostnameRegister = context.requestHostname ||
+        µb.URI.hostnameFromURI(url);
+
+    const pageDomain = context.pageDomain || pageHostnameRegister;
+
+    const party = pageDomain !== '' &&
+        isFirstParty(pageDomain, requestHostnameRegister)
+        ? FirstParty
+        : ThirdParty;
+
+    const toRemove = new Set();
+    const exceptions = new Set();
+    const important = new Set();
+    const filters = this.removeparamFilters;
+
+    const collect = function(tokenHash, tokenOffset) {
+        let entry = filters.get(tokenHash);
+
+        while ( entry !== undefined ) {
+            const bits = entry.categoryBits;
+            const filterType = bits & 0x1F0;
+            const filterParty = bits & 0x00C;
+            const f = entry.filter;
+
+            if (
+                (filterType === AnyType || filterType === type) &&
+                (filterParty === AnyParty || filterParty === party) &&
+                f.dataType === 'removeparam' &&
+                present.has(f.dataStr) &&
+                f.match(url, tokenOffset) === true
+            ) {
+                if ( bits & AllowAction ) {
+                    exceptions.add(f.dataStr);
+                } else if ( bits & Important ) {
+                    important.add(f.dataStr);
+                } else {
+                    toRemove.add(f.dataStr);
+                }
+            }
+
+            entry = entry.next;
+        }
+    };
+
+    // Collect all matching tokenized rules.
+    const tokenHashes = this.urlTokenizer.getTokens();
+    let i = 0;
+
+    for (;;) {
+        const tokenHash = tokenHashes[i++];
+        if ( tokenHash === 0 || tokenHash === undefined ) {
+            break;
+        }
+
+        const tokenOffset = tokenHashes[i++];
+        collect(tokenHash, tokenOffset);
+    }
+
+    // Also evaluate rules without a usable URL token.
+    collect(this.noTokenHash, undefined);
+
+    if ( toRemove.size === 0 && important.size === 0 ) {
+        return;
+    }
+
+    const kept = [];
+    let changed = false;
+
+    for ( let j = 0; j < parts.length; j++ ) {
+        const name = names[j];
+
+        if (
+            important.has(name) ||
+            (toRemove.has(name) && exceptions.has(name) === false)
+        ) {
+            changed = true;
+            continue;
+        }
+
+        kept.push(parts[j]);
+    }
+
+    if ( changed === false ) {
+        return;
+    }
+
+    const query = kept.join('&');
+
+    return requestURL.slice(0, queryBeg) +
+        (query === '' ? '' : '?' + query) +
+        requestURL.slice(queryEnd);
+};
+
+/******************************************************************************/
+
 FilterContainer.prototype.matchAndFetchData = function(dataType, requestURL, out, outlog) {
     if ( this.dataFilters.size === 0 ) { return; }
 
