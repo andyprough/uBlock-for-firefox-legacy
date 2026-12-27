@@ -308,7 +308,7 @@ const rejected = [
     '*$removeparam=probe,to=alpha..test',
     '*$removeparam=probe,to=-alpha.test',
     '*$removeparam=probe,to=alpha.test:443',
-    '*$removeparam=probe,to=alpha.*',
+    '*$removeparam=probe,to=alpha.*.test',
     '*$removeparam=probe,to=/alpha/',
     '*$removeparam=probe,to=alpha.test,match-case',
     '*$removeparam=probe,to=alpha.test,redirect=noopjs'
@@ -572,8 +572,8 @@ for (const test of additionalCases) {
 console.log('\n=== ADDITIONAL MALFORMED SYNTAX TESTS ===');
 
 const additionalRejected = [
-    globalRule + ',to=alpha.test|beta.*',
-    globalRule + ',to=alpha.test|~beta.*',
+    globalRule + ',to=alpha.test|beta.*.test',
+    globalRule + ',to=alpha.test|~beta.*.test',
     globalRule + ',to=~alpha.test|',
     globalRule + ',to=alpha.test.',
     globalRule + ',to=alpha.test|beta-.test',

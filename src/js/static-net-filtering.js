@@ -1496,13 +1496,24 @@ var FilterDestination = function(destinationOpt) {
     this.destinationOpt = destinationOpt;
     this.include = new Set();
     this.exclude = new Set();
+    this.includeEntity = new Set();
+    this.excludeEntity = new Set();
     this.wrapped = undefined;
 
     for ( const scope of destinationOpt.split('|') ) {
-        if ( scope.charAt(0) === '~' ) {
-            this.exclude.add(scope.slice(1));
+        const negative = scope.charAt(0) === '~';
+        const host = negative ? scope.slice(1) : scope;
+
+        if ( host.endsWith('.*') ) {
+            if ( negative ) {
+                this.excludeEntity.add(host);
+            } else {
+                this.includeEntity.add(host);
+            }
+        } else if ( negative ) {
+            this.exclude.add(host);
         } else {
-            this.include.add(scope);
+            this.include.add(host);
         }
     }
 };
@@ -1526,7 +1537,40 @@ FilterDestination.prototype.match = function(url, tokenBeg) {
     }
 
     // Negative-only restrictions permit all other destinations.
-    let permitted = this.include.size === 0;
+    let permitted =
+        this.include.size === 0 &&
+        this.includeEntity.size === 0;
+
+    // Resolve destination entities only when required.
+    // IP addresses must not be interpreted as DNS entities.
+    if (
+        (this.includeEntity.size !== 0 ||
+         this.excludeEntity.size !== 0) &&
+        hostname.indexOf(':') === -1 &&
+        /^[0-9.]+$/.test(hostname) === false
+    ) {
+        const domain =
+            µb.URI.domainFromHostname(hostname) || '';
+
+        const baseEntity = domain !== ''
+            ? µb.URI.entityFromDomain(domain)
+            : '';
+
+        const entity = baseEntity !== ''
+            ? hostname.slice(
+                0, hostname.length - domain.length
+              ) + baseEntity
+            : '';
+
+        // Negative entity scopes take precedence over all positives.
+        if ( originEntityMatches(this.excludeEntity, entity) ) {
+            return false;
+        }
+
+        if ( originEntityMatches(this.includeEntity, entity) ) {
+            permitted = true;
+        }
+    }
 
     // Evaluate complete DNS labels, never arbitrary substrings.
     for (;;) {
@@ -1811,8 +1855,8 @@ FilterParser.prototype.parseOptions = function(s) {
             continue;
         }
 
-        // Initially support ordinary destination hostnames only.
-        // Entity wildcards and regular expressions remain unsupported.
+        // Support ordinary destination hostnames and entity scopes.
+        // Arbitrary wildcards and regular expressions remain unsupported.
         if ( opt.startsWith('to=') ) {
             if ( not || this.toOpt !== '' ) {
                 this.unsupported = true;
@@ -1825,6 +1869,11 @@ FilterParser.prototype.parseOptions = function(s) {
                 var host = scope.charAt(0) === '~'
                     ? scope.slice(1)
                     : scope;
+
+                // Validate the labels preceding a terminal entity wildcard.
+                if ( host.endsWith('.*') ) {
+                    host = host.slice(0, -2);
+                }
 
                 if (
                     host.length === 0 ||
