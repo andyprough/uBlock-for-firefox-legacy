@@ -57,6 +57,13 @@ const cases = [
     ]
 ];
 
+
+cases.push(
+    ['Global blanket exception', '@@*$removeparam'],
+    ['Hostname-scoped blanket exception',
+     '@@||example.com^$removeparam']
+);
+
 let passed = 0;
 let failed = 0;
 
@@ -181,6 +188,43 @@ if (compilerFailed !== 0) {
 // ------------------------------------------------------------
 
 console.log();
+
+console.log('=== UNSUPPORTED SYNTAX SAFETY TESTS ===');
+
+const rejectedCases = [
+    '*$removeparam',
+    '@@*$removeparam=',
+    '@@*$~removeparam',
+    '@@*$removeparam,removeparam=a',
+    '@@*$removeparam=a,removeparam',
+    '@@*$removeparam,removeparam',
+    '*$removeparam=/^a/'
+];
+
+let rejectedPassed = 0;
+
+for (const rule of rejectedCases) {
+    const parserRejected = vm.runInContext(
+        'parser.parse(' + JSON.stringify(rule) +
+        '); parser.unsupported',
+        context
+    );
+
+    const compilerRejected = !canCompile(rule);
+
+    if (parserRejected && compilerRejected) {
+        console.log('PASS: Rejected', rule);
+        rejectedPassed++;
+    } else {
+        console.log('FAIL: Incorrectly accepted', rule);
+        process.exitCode = 1;
+    }
+}
+
+console.log('Unsupported syntax safety tests passed:',
+            rejectedPassed, '/', rejectedCases.length);
+console.log();
+
 console.log('=== REMOVE PARAMETER RUNTIME TESTS ===');
 
 const runtimeCases = [
@@ -442,6 +486,136 @@ runtimeCases.push(
             [removeA],
             'ftp://example.com/?a=1',
             undefined
+        ]
+    ].map(
+        ([name, rules, url, expected, page, type,
+          restored, expectedBlocking]) => ({
+            name,
+            rules,
+            url,
+            expected,
+            page: page || 'example.com',
+            type: type || 'main_frame',
+            restored,
+            expectedBlocking
+        })
+    )
+);
+
+
+// Blanket exception regression tests.
+const blanketException = '@@*$removeparam';
+const hostBlanket = '@@||example.com^$removeparam';
+
+runtimeCases.push(
+    ...[
+        [
+            'Global blanket exception preserves all parameters',
+            [removeA, removeB, blanketException],
+            base + '?a=1&b=2',
+            undefined
+        ],
+        [
+            'Hostname blanket exception matches',
+            [removeA, hostBlanket],
+            base + '?a=1',
+            undefined
+        ],
+        [
+            'Hostname blanket exception excludes unrelated host',
+            [removeA, hostBlanket],
+            'https://another.test/?a=1',
+            'https://another.test/',
+            'another.test', 'main_frame'
+        ],
+        [
+            'Path-scoped blanket exception matches',
+            [removeA, '@@||example.com/safe/$removeparam'],
+            base + 'safe/?a=1',
+            undefined
+        ],
+        [
+            'Path-scoped blanket exception excludes other path',
+            [removeA, '@@||example.com/safe/$removeparam'],
+            base + 'unsafe/?a=1',
+            base + 'unsafe/'
+        ],
+        [
+            'Entity-scoped blanket exception matches',
+            [removeA, blanketException + ',domain=sitealpha.*'],
+            base + '?a=1',
+            undefined,
+            'sitealpha.test', 'script'
+        ],
+        [
+            'Entity-scoped blanket exception excludes other origin',
+            [removeA, blanketException + ',domain=sitealpha.*'],
+            base + '?a=1',
+            base,
+            'outsider.test', 'script'
+        ],
+        [
+            'Blanket exception honors negated origin',
+            [removeA, blanketException +
+                ',domain=sitealpha.*|~admin.sitealpha.test'],
+            base + '?a=1',
+            base,
+            'admin.sitealpha.test', 'script'
+        ],
+        [
+            'XHR blanket exception matches XHR',
+            [removeA, blanketException + ',xhr'],
+            base + '?a=1',
+            undefined,
+            'sitealpha.test', 'xmlhttprequest'
+        ],
+        [
+            'XHR blanket exception excludes scripts',
+            [removeA, blanketException + ',xhr'],
+            base + '?a=1',
+            base,
+            'sitealpha.test', 'script'
+        ],
+        [
+            'First-party blanket exception matches',
+            [removeA, blanketException + ',~3p'],
+            base + '?a=1',
+            undefined,
+            'example.com', 'script'
+        ],
+        [
+            'First-party blanket exception excludes third party',
+            [removeA, blanketException + ',~3p'],
+            base + '?a=1',
+            base,
+            'sitealpha.test', 'script'
+        ],
+        [
+            'Important removal overrides blanket exception',
+            [removeA + ',important', removeB, blanketException],
+            base + '?a=1&b=2',
+            base + '?b=2'
+        ],
+        [
+            'Cache restoration preserves blanket exception',
+            [removeA, removeB, blanketException],
+            base + '?a=1&b=2',
+            undefined,
+            'example.com', 'main_frame', true
+        ],
+        [
+            'Badfilter disables blanket exception',
+            [removeA, blanketException,
+             blanketException + ',badfilter'],
+            base + '?a=1',
+            base
+        ],
+        [
+            'Blanket exception does not override ordinary blocking',
+            [removeA, blanketException, '||example.com^$script'],
+            base + '?a=1',
+            undefined,
+            'sitealpha.test', 'script', false, 1
         ]
     ].map(
         ([name, rules, url, expected, page, type,

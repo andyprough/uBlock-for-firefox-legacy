@@ -1564,7 +1564,7 @@ FilterParser.prototype.reset = function() {
     this.hostnamePure = false;
     this.domainOpt = '';
     this.denyallowOpt = '';
-    this.removeparamOpt = '';
+    this.removeparamOpt = null;
     this.isRegex = false;
     this.raw = '';
     this.redirect = 0;
@@ -1734,12 +1734,27 @@ FilterParser.prototype.parseOptions = function(s) {
             this.denyallowOpt = denyallowOpt.toLowerCase();
             continue;
         }
-        // Initial support for literal removeparam names only.
+        // Blanket exceptions may protect all parameters.
+        // Bare positive removal rules remain unsupported.
+        if ( opt === 'removeparam' ) {
+            if (
+                not ||
+                this.action !== AllowAction ||
+                this.removeparamOpt !== null
+            ) {
+                this.unsupported = true;
+                break;
+            }
+            this.removeparamOpt = '';
+            continue;
+        }
+
+        // Literal parameter names.
         if ( opt.startsWith('removeparam=') ) {
             var paramName = opt.slice(12);
             if (
                 not ||
-                this.removeparamOpt !== '' ||
+                this.removeparamOpt !== null ||
                 !/^[A-Za-z0-9_.-]+$/.test(paramName)
             ) {
                 this.unsupported = true;
@@ -2408,8 +2423,10 @@ FilterContainer.prototype.compile = function(raw, writer) {
 
     // URL transformations use dedicated data-filter storage.
     // They must never enter ordinary blocking categories.
-    if ( parsed.removeparamOpt !== '' ) {
+    if ( parsed.removeparamOpt !== null ) {
         if (
+            (parsed.removeparamOpt === '' &&
+             parsed.action !== AllowAction) ||
             parsed.dataType !== undefined ||
             parsed.redirect !== 0 ||
             parsed.denyallowOpt !== ''
@@ -2695,7 +2712,11 @@ FilterContainer.prototype.removeParameters = function(context) {
                 (filterType === AnyType || filterType === type) &&
                 (filterParty === AnyParty || filterParty === party) &&
                 f.dataType === 'removeparam' &&
-                present.has(f.dataStr) &&
+                (
+                    f.dataStr === ''
+                        ? (bits & AllowAction) !== 0
+                        : present.has(f.dataStr)
+                ) &&
                 f.match(url, tokenOffset) === true
             ) {
                 if ( bits & AllowAction ) {
@@ -2740,7 +2761,11 @@ FilterContainer.prototype.removeParameters = function(context) {
 
         if (
             important.has(name) ||
-            (toRemove.has(name) && exceptions.has(name) === false)
+            (
+                toRemove.has(name) &&
+                exceptions.has(name) === false &&
+                exceptions.has('') === false
+            )
         ) {
             changed = true;
             continue;
