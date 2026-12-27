@@ -139,8 +139,8 @@ var µBlock = (function() { // jshint ignore:line
 
         // read-only
         systemSettings: {
-            compiledMagic: 6,
-            selfieMagic: 2
+            compiledMagic: 7,
+            selfieMagic: 3
         },
 
         restoreBackupSettings: {
