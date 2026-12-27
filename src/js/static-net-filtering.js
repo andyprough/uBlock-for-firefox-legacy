@@ -1914,8 +1914,57 @@ FilterParser.prototype.parse = function(raw) {
     // https://github.com/gorhill/uBlock/issues/842
     // - ensure sure we are not dealing with a regex-based filter.
     // - lookup the last occurrence of `$`.
-    if ( s.startsWith('/') === false || s.endsWith('/') === false ) {
-        pos = s.lastIndexOf('$');
+    // Regex-valued options can themselves contain dollar signs
+    // and trailing slashes. Find the regex/options boundary before
+    // attempting the legacy last-dollar-sign lookup.
+    var regexOptionsPos = -1;
+
+    if ( s.startsWith('/') ) {
+        let inClass = false;
+
+        for ( let i = 1; i < s.length - 1; i++ ) {
+            const ch = s.charAt(i);
+
+            if ( ch === '\\' ) {
+                i++;
+                continue;
+            }
+
+            if ( ch === '[' ) {
+                inClass = true;
+                continue;
+            }
+
+            if ( ch === ']' ) {
+                inClass = false;
+                continue;
+            }
+
+            if (
+                inClass ||
+                ch !== '/' ||
+                s.charAt(i + 1) !== '$'
+            ) {
+                continue;
+            }
+
+            // Require an option-shaped suffix. This preserves
+            // ordinary regex alternatives and internal anchors.
+            if ( /^~?[a-z][a-z0-9-]*(?:[=,]|$)/i.test(s.slice(i + 2)) ) {
+                regexOptionsPos = i + 1;
+                break;
+            }
+        }
+    }
+
+    if (
+        regexOptionsPos !== -1 ||
+        s.startsWith('/') === false ||
+        s.endsWith('/') === false
+    ) {
+        pos = regexOptionsPos !== -1
+            ? regexOptionsPos
+            : s.lastIndexOf('$');
         if ( pos !== -1 ) {
             // https://github.com/gorhill/uBlock/issues/952
             //   Discard Adguard-specific `$$` filters.
