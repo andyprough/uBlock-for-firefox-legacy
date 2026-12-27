@@ -1489,6 +1489,110 @@ FilterDenyAllow.load = function(args) {
 };
 registerFilterClass(FilterDenyAllow);
 
+// Restrict an individual filter to specified request destinations.
+// Negative hostname restrictions take precedence over positives.
+
+var FilterDestination = function(destinationOpt) {
+    this.destinationOpt = destinationOpt;
+    this.include = new Set();
+    this.exclude = new Set();
+    this.wrapped = undefined;
+
+    for ( const scope of destinationOpt.split('|') ) {
+        if ( scope.charAt(0) === '~' ) {
+            this.exclude.add(scope.slice(1));
+        } else {
+            this.include.add(scope);
+        }
+    }
+};
+
+FilterDestination.prototype.match = function(url, tokenBeg) {
+    let hostname = requestHostnameRegister;
+
+    if ( typeof hostname !== 'string' || hostname === '' ) {
+        return false;
+    }
+
+    hostname = hostname.toLowerCase();
+
+    // Treat an absolute DNS hostname like its ordinary form.
+    if ( hostname.endsWith('.') ) {
+        hostname = hostname.slice(0, -1);
+    }
+
+    if ( hostname === '' ) {
+        return false;
+    }
+
+    // Negative-only restrictions permit all other destinations.
+    let permitted = this.include.size === 0;
+
+    // Evaluate complete DNS labels, never arbitrary substrings.
+    for (;;) {
+        if ( this.exclude.has(hostname) ) {
+            return false;
+        }
+
+        if ( this.include.has(hostname) ) {
+            permitted = true;
+        }
+
+        const dot = hostname.indexOf('.');
+
+        if ( dot === -1 ) {
+            break;
+        }
+
+        hostname = hostname.slice(dot + 1);
+    }
+
+    return permitted && this.wrapped.match(url, tokenBeg);
+};
+
+FilterDestination.prototype.logData = function() {
+    var out = this.wrapped.logData(),
+        opt = 'to=' + this.destinationOpt;
+
+    out.compiled = [
+        this.fid,
+        this.destinationOpt,
+        out.compiled
+    ];
+
+    out.opts = out.opts === undefined
+        ? opt
+        : out.opts + ',' + opt;
+
+    return out;
+};
+
+FilterDestination.prototype.compile = function() {
+    return [
+        this.fid,
+        this.destinationOpt,
+        this.wrapped.compile()
+    ];
+};
+
+FilterDestination.compile = function(details) {
+    return [
+        FilterDestination.fid,
+        details.toOpt
+    ];
+};
+
+FilterDestination.load = function(args) {
+    var f = new FilterDestination(args[1]);
+
+    f.wrapped = filterFromCompiledData(args[2]);
+
+    return f;
+};
+
+registerFilterClass(FilterDestination);
+
+
 /******************************************************************************/
 /******************************************************************************/
 
@@ -1564,6 +1668,7 @@ FilterParser.prototype.reset = function() {
     this.hostnamePure = false;
     this.domainOpt = '';
     this.denyallowOpt = '';
+    this.toOpt = '';
     this.removeparamOpt = null;
     this.isRegex = false;
     this.raw = '';
@@ -1705,6 +1810,45 @@ FilterParser.prototype.parseOptions = function(s) {
             }
             continue;
         }
+
+        // Initially support ordinary destination hostnames only.
+        // Entity wildcards and regular expressions remain unsupported.
+        if ( opt.startsWith('to=') ) {
+            if ( not || this.toOpt !== '' ) {
+                this.unsupported = true;
+                break;
+            }
+
+            var destinationOpt = opt.slice(3);
+
+            if ( destinationOpt.split('|').some(function(scope) {
+                var host = scope.charAt(0) === '~'
+                    ? scope.slice(1)
+                    : scope;
+
+                if (
+                    host.length === 0 ||
+                    host.length > 253 ||
+                    /[^A-Za-z0-9.-]/.test(host)
+                ) {
+                    return true;
+                }
+
+                return host.split('.').some(function(label) {
+                    return label.length === 0 ||
+                        label.length > 63 ||
+                        label.charAt(0) === '-' ||
+                        label.endsWith('-');
+                });
+            }) ) {
+                this.unsupported = true;
+                break;
+            }
+
+            this.toOpt = destinationOpt.toLowerCase();
+            continue;
+        }
+
         if ( opt.startsWith('denyallow=') ) {
             if ( not || this.denyallowOpt !== '' ) {
                 this.unsupported = true;
@@ -1802,6 +1946,12 @@ FilterParser.prototype.parseOptions = function(s) {
         // Unrecognized filter option: ignore whole filter.
         this.unsupported = true;
         break;
+    }
+
+    // Destination restrictions are initially enabled only
+    // for URL parameter transformations.
+    if ( this.toOpt !== '' && this.removeparamOpt === null ) {
+        this.unsupported = true;
     }
 
     // denyallow requires a scoped origin and cannot be used in redirect rules.
@@ -2470,6 +2620,12 @@ FilterContainer.prototype.compile = function(raw, writer) {
         return false;
     }
 
+    // Never compile a destination restriction as an
+    // ordinary network filter at this development stage.
+    if ( parsed.toOpt !== '' && parsed.removeparamOpt === null ) {
+        return false;
+    }
+
     // URL transformations use dedicated data-filter storage.
     // They must never enter ordinary blocking categories.
     if ( parsed.removeparamOpt !== null ) {
@@ -2562,6 +2718,11 @@ FilterContainer.prototype.compile = function(raw, writer) {
     if ( parsed.domainOpt !== '' ) {
         fwrapped = fdata;
         fdata = FilterOrigin.compile(parsed);
+        fdata.push(fwrapped);
+    }
+    if ( parsed.toOpt !== '' ) {
+        fwrapped = fdata;
+        fdata = FilterDestination.compile(parsed);
         fdata.push(fwrapped);
     }
 
